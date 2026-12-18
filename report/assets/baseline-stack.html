@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;background:#fff;font-family:'SF Pro Text',-apple-system,sans-serif}
+</style></head><body>
+<svg width="1400" height="860" viewBox="0 0 1400 860" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1400" height="860" fill="#ffffff"/>
+  <text x="70" y="68" font-family="SF Pro Display" font-size="34" font-weight="600" fill="#1d1d1f">Darwin/µ baseline: verified VZ configuration</text>
+  <text x="70" y="102" font-family="SF Pro Text" font-size="18" fill="#6e6e73">A fast, single-user ARM64 Darwin kernel in a disposable VM with a RAM root and a serial console</text>
+
+  <!-- Host -->
+  <rect x="70" y="140" width="1260" height="105" rx="18" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="100" y="178" font-family="SF Pro Display" font-size="22" font-weight="600" fill="#1d1d1f">Development host · macOS 27.3 · Apple silicon · 48 GiB</text>
+  <text x="100" y="210" font-family="SF Pro Mono" font-size="16" fill="#424245">vzprobe (Virtualization.framework) · VZGenericPlatformConfiguration · VZEFIBootLoader · serial, block, graphics, USB</text>
+  <text x="1280" y="198" text-anchor="end" font-family="SF Pro Text" font-size="16" fill="#0066cc">development + bootstrap host</text>
+
+  <!-- VM -->
+  <rect x="70" y="275" width="1260" height="485" rx="22" fill="#ffffff" stroke="#0066cc" stroke-width="2"/>
+  <text x="100" y="322" font-family="SF Pro Display" font-size="24" font-weight="600" fill="#1d1d1f">VZ guest · Darwin 27.3.0 · VZGENERIC arm64</text>
+  <text x="100" y="352" font-family="SF Pro Mono" font-size="16" fill="#424245">boot to prompt 2.37 s · idle vzprobe RSS 11.6 MiB · image 64 MB · kernel 11.5 MB · 1 CPU</text>
+
+  <!-- Kernel layer -->
+  <rect x="100" y="385" width="370" height="145" rx="14" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="122" y="420" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">XNU kernel · VZGENERIC</text>
+  <text x="122" y="449" font-family="SF Pro Mono" font-size="14" fill="#424245">Mach IPC · BSD · HFS+ static</text>
+  <text x="122" y="474" font-family="SF Pro Mono" font-size="14" fill="#424245">single CPU · polled serial driver</text>
+  <text x="122" y="499" font-family="SF Pro Mono" font-size="14" fill="#424245">no kexts · no AMFI · MACF off</text>
+
+  <!-- User layer -->
+  <rect x="510" y="385" width="370" height="145" rx="14" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="532" y="420" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">User space</text>
+  <text x="532" y="449" font-family="SF Pro Mono" font-size="14" fill="#424245">/sbin/launchd = userspace/init.c</text>
+  <text x="532" y="474" font-family="SF Pro Mono" font-size="14" fill="#424245">libSystem: 292 runtime / 719 console exports</text>
+  <text x="532" y="499" font-family="SF Pro Mono" font-size="14" fill="#424245">zsh · tmux · vim · less · coreutils subset</text>
+
+  <!-- Storage/user layer -->
+  <rect x="920" y="385" width="370" height="145" rx="14" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="942" y="420" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">Storage &amp; I/O</text>
+  <text x="942" y="449" font-family="SF Pro Mono" font-size="14" fill="#424245">16 MiB HFS+ RAM root (b(1,0))</text>
+  <text x="942" y="474" font-family="SF Pro Mono" font-size="14" fill="#424245">virtio-console · no network stack</text>
+  <text x="942" y="499" font-family="SF Pro Mono" font-size="14" fill="#424245">no virtio-blk · no APFS · no GPU</text>
+
+  <!-- Evidence strip -->
+  <rect x="100" y="565" width="1190" height="160" rx="14" fill="#f2f8f4" stroke="#b7dfc5"/>
+  <text x="122" y="604" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d5c2e">What the probes actually establish</text>
+  <text x="122" y="637" font-family="SF Pro Text" font-size="16" fill="#1d1d1f">✓ 11/11 baseline probes pass: console, PTY, sockets/SCM_RIGHTS, select, kevent, IPC, random, shell, session</text>
+  <text x="122" y="666" font-family="SF Pro Text" font-size="16" fill="#1d1d1f">✓ Boot 2.37 s (p50), image immutable across boots, EFI vars mutate per boot</text>
+  <text x="122" y="695" font-family="SF Pro Text" font-size="16" fill="#1d1d1f">✕ No compiler, no network, no persistent storage, no multi-user auth; chroot/path/fd views are not isolation</text>
+
+  <text x="70" y="820" font-family="SF Pro Text" font-size="15" fill="#6e6e73">Evidence: Phase 0 E00, SEC1, S1, U1/U2; Phase 1.5 serial and reproducibility workstreams.</text>
+</svg></body></html>

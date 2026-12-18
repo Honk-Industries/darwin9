@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#fff}</style></head><body>
+<svg width="1400" height="780" viewBox="0 0 1400 780" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1400" height="780" fill="#fff"/>
+  <text x="70" y="64" font-family="SF Pro Display" font-size="34" font-weight="600" fill="#1d1d1f">One authorized action: deterministic gate and crash-safe write path</text>
+  <text x="70" y="96" font-family="SF Pro Text" font-size="18" fill="#6e6e73">Every mutation is an idempotent event; denial never changes authoritative state</text>
+
+  <rect x="70" y="150" width="220" height="105" rx="14" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="92" y="186" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">Action request</text>
+  <text x="92" y="214" font-family="SF Pro Mono" font-size="13.5" fill="#424245">actor · action · resource</text>
+  <text x="92" y="236" font-family="SF Pro Mono" font-size="13.5" fill="#424245">generation · idem key</text>
+
+  <path d="M290 202 H350" stroke="#1d1d1f" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="350" y="135" width="300" height="135" rx="14" fill="#eef5ff" stroke="#9cc3ff"/>
+  <text x="372" y="171" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">Deterministic gate</text>
+  <text x="372" y="199" font-family="SF Pro Mono" font-size="13" fill="#424245">actor active / sponsored</text>
+  <text x="372" y="220" font-family="SF Pro Mono" font-size="13" fill="#424245">grant active · rights · scope</text>
+  <text x="372" y="241" font-family="SF Pro Mono" font-size="13" fill="#424245">generation · expiry · uses</text>
+  <text x="372" y="262" font-family="SF Pro Mono" font-size="13" fill="#424245">approval digest + one use</text>
+
+  <path d="M650 202 H710" stroke="#1d1d1f" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="710" y="150" width="300" height="105" rx="14" fill="#f2f8f4" stroke="#b7dfc5"/>
+  <text x="732" y="186" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">Single-writer steward</text>
+  <text x="732" y="214" font-family="SF Pro Mono" font-size="13.5" fill="#424245">exclusive lock · one event</text>
+  <text x="732" y="236" font-family="SF Pro Mono" font-size="13.5" fill="#424245">consume authority + receipt</text>
+
+  <path d="M1010 202 H1070" stroke="#1d1d1f" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="1070" y="150" width="260" height="105" rx="14" fill="#f2f8f4" stroke="#b7dfc5"/>
+  <text x="1092" y="186" font-family="SF Pro Display" font-size="19" font-weight="600" fill="#1d1d1f">Authoritative state</text>
+  <text x="1092" y="214" font-family="SF Pro Mono" font-size="13.5" fill="#424245">append + fsync + parent fsync</text>
+  <text x="1092" y="236" font-family="SF Pro Mono" font-size="13.5" fill="#424245">CAS temp → fsync → rename</text>
+
+  <!-- denial branch -->
+  <path d="M500 270 V340 H250 V360" stroke="#c0392b" stroke-width="2" fill="none" marker-end="url(#ar)"/>
+  <rect x="70" y="355" width="360" height="95" rx="14" fill="#fff5f4" stroke="#f0b4ae"/>
+  <text x="92" y="390" font-family="SF Pro Display" font-size="18" font-weight="600" fill="#8a1c14">Denied: no event, no consumption</text>
+  <text x="92" y="417" font-family="SF Pro Mono" font-size="13.5" fill="#6b2a24">default deny · no matching grant</text>
+  <text x="92" y="438" font-family="SF Pro Mono" font-size="13.5" fill="#6b2a24">self-approval · stale generation · revoked</text>
+
+  <!-- write path -->
+  <rect x="500" y="355" width="830" height="200" rx="16" fill="#f5f5f7" stroke="#d2d2d7"/>
+  <text x="524" y="392" font-family="SF Pro Display" font-size="20" font-weight="600" fill="#1d1d1f">Crash consistency contract</text>
+  <text x="524" y="424" font-family="SF Pro Mono" font-size="14" fill="#1d1d1f">1 · CAS: temp file → write → fsync → rename → fsync directory → verify SHA-256</text>
+  <text x="524" y="452" font-family="SF Pro Mono" font-size="14" fill="#1d1d1f">2 · Event: canonical framed record (seq, prev_hash, payload, hash) → append → fsync</text>
+  <text x="524" y="480" font-family="SF Pro Mono" font-size="14" fill="#1d1d1f">3 · Ack receipt only after fsync; duplicate idempotency key replays same receipt</text>
+  <text x="524" y="508" font-family="SF Pro Mono" font-size="14" fill="#1d1d1f">4 · Reopen: verify chain; repair torn tail; refuse committed middle corruption</text>
+  <text x="524" y="536" font-family="SF Pro Mono" font-size="14" fill="#1d5c2e">Tested: 87 core + 131 hardening · 20,000 fuzz cases · 26 I/O fault scenarios · 642 recovery cuts</text>
+
+  <text x="70" y="660" font-family="SF Pro Display" font-size="20" font-weight="600" fill="#1d1d1f">Honest ceiling</text>
+  <text x="70" y="694" font-family="SF Pro Text" font-size="17" fill="#424245">Host crash tests are simulated truncation, corruption and injected I/O faults; they are not a hardware power-loss proof.</text>
+  <text x="70" y="722" font-family="SF Pro Text" font-size="17" fill="#424245">Guest fsync/rename on the RAM HFS+ volume are syscall-success fixtures only. No persistent guest durability claim.</text>
+
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#1d1d1f"/></marker>
+    <marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#c0392b"/></marker>
+  </defs>
+</svg></body></html>

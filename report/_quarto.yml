@@ -1,0 +1,19 @@
+project:
+  type: default
+  render: [report.qmd]
+  output-dir: _report-quarto
+
+date-format: "MMMM D, YYYY"
+
+format:
+  typst:
+    papersize: us-letter
+    margin:
+      x: 1.25in
+      y: 1.25in
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    code-overflow: wrap

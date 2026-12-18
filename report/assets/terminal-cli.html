@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0c0d10;font-family:'SF Mono',Menlo,monospace;}
+.win{width:1400px;height:900px;box-sizing:border-box;background:#0c0d10;color:#e8e8ed;overflow:hidden}
+.bar{height:38px;background:#1c1d22;border-bottom:1px solid #2c2d33;display:flex;align-items:center;padding:0 18px;gap:9px}
+.dot{width:12px;height:12px;border-radius:50%}
+.r{background:#ff5f57}.y{background:#febc2e}.g{background:#28c840}
+.title{margin-left:14px;color:#9a9aa2;font-size:15px}
+pre{margin:0;padding:18px 24px;font-size:15.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.prompt{color:#7ee787}.dim{color:#8b949e}.err{color:#ff7b72}.ok{color:#7ee787}.json{color:#a5d6ff}
+</style></head><body><div class="win">
+<div class="bar"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="title">Phase 1 host-first core — deterministic offline demo (excerpt)</span></div>
+<pre><span class="dim">=== 4. agent proposes record/obligation/artifact without authority: denied ===</span>
+$ d9 record add --actor agent --space main --kind note --content "Draft release note" --provenance agent:proposal --idem prop-rec-1
+<span class="err">error: denied: no matching grant (default deny)</span>
+
+<span class="dim">=== 5. owner creates bounded grants ===</span>
+$ d9 grant add --actor owner --space main --subject agent --rights artifact.add --max-uses 1 --approval-mode required
+type=grant id=grt-6 issuer=owner subject=agent rights=artifact.add space=main resource=space:main
+resource_generation=2 purpose= expires_seq=0 max_uses=1 uses_remaining=1 approval_mode=required status=active
+
+<span class="dim">=== 7. approval is bound to the exact action digest ===</span>
+$ d9 approval approve --actor agent --id apr-10 --idem self-approve-1
+<span class="err">error: self-approval denied: decider must not be subject</span>
+$ d9 approval approve --actor owner --id apr-10 --idem approve-art-1
+<span class="json">{"type":"approval","id":"apr-10","status":"approved","decided_by":"owner","used_seq":"0"}</span>
+$ d9 gate authorize --actor agent --action artifact.add --space main --entry notes=3ca18fb0… --idem art-1
+<span class="json">{"type":"receipt","execution_id":"ex-12","fence":"12","state":"committed",
+ "idempotent_replay":"false","actor":"agent","action":"artifact.add","grant_id":"grt-6",
+ "approval_id":"apr-10","outcome":"applied","result_id":"art-12","seq":"12"}</span>
+
+<span class="dim">--- retry same idempotency key returns the same receipt without consuming authority ---</span>
+$ d9 gate authorize --actor agent --action artifact.add --space main --entry notes=3ca18fb0… --idem art-1
+<span class="json">{"type":"receipt","execution_id":"ex-12","fence":"12","state":"committed","idempotent_replay":"true",
+ "result_id":"art-12","seq":"12"}</span>
+events_after_retry=12
+
+<span class="dim">=== 13. integrity verification ===</span>
+$ d9 verify
+<span class="ok">{"type":"verify","ok":"true","events":"21","last_hash":"ce851ebb57d06389…","torn_tail_truncated":"0"}</span>
+<span class="dim">workflow demo OK</span></pre>
+</div></body></html>

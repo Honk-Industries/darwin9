@@ -1,0 +1,408 @@
+---
+title: "Darwin/µ and Darwin/9"
+subtitle: "Baseline, architecture, and verified progress through Phase 1.5"
+date: "December 16, 2026"
+---
+
+::: {.callout-note title="Scope and claim ceiling"}
+This report describes measured results and design decisions through Phase 1.5. Darwin/9 is not a finished operating system. The verified system is a host-first C11 core plus disposable Darwin/µ VZ fixtures. Security is single-owner cooperative; adversarial separation still depends on one VM per trust domain. Guest storage is RAM only. Crash consistency tests use simulated truncation, corruption, and injected host I/O faults, not hardware power loss. No host-native graphical workspace has been built or human-tested.
+:::
+
+# Executive summary
+
+Darwin/µ is a minimal ARM64 Darwin kernel running under Apple Virtualization.framework with an EFI loader, a small userspace, an HFS+ RAM root, and a serial console. It boots to a prompt in about 2.37 seconds, uses about 11.6 MiB of host RSS at idle, and passes eleven baseline probes covering console, PTYs, sockets, SCM_RIGHTS, select, kevent, IPC, randomness, shell commands, and session behavior. It has no compiler, network stack, virtio block device, GPU path, kext support, or multi-user authentication.
+
+Darwin/9 is the experimental layer built around that foundation. It replaces a universal filesystem tree with explicit records, content-addressed artifacts, a single-writer durable event log, and a deterministic authorization gate. The principle is that storage is an implementation detail and the namespace is the operating system interface. Phase 1 implemented the first host-first core in portable C11 behind a `d9port` boundary, with seven consolidated record families, CAS/refs, crash recovery, idempotency, and an offline CLI. It passed 87 core tests, 131 hardening tests, 20,000 fuzz cases, 26 I/O fault scenarios, and 642 recovery cut points. The same core cross-compiled to a 117 KB Darwin/µ guest binary with 30 of 30 required guest symbols resolved and ran a full 13-event workflow on a RAM-backed image.
+
+Phase 1.5 consolidated three foundation problems and bounded two investigations. The serial driver bug that capped host input at about 16 writes was fixed in an isolated XNU tree and passed a sustained gate of 12,000 writes, 1.2 MB, and 1,919.9 seconds with matching SHA-256. The deterministic image builder produced byte-identical HFS, ESP, EFI, and loader artifacts across three clean builds and booted under VZ. Guest usability gained the minimal terminfo fix and five offline utilities at a footprint cost of 66 HFS blocks. The tmux foreground stall was traced to tmux forcing libevent `select`; a kqueue patch is tested but not yet staged. A separate Rust experiment built a minimal std service using d9port but remains feasibility-only.
+
+The architecture is coherent enough for a narrow Phase 2 foundation, but the measured evidence rejects several attractive shortcuts: serial is not yet a usable control and terminal transport, guest fsync is not durability, chroot and descriptors are not isolation, VZ graphics does not expose a linear framebuffer, and clean image builds were not byte-identical before the deterministic wrapper.
+
+# Evidence model and phases
+
+The work separates four kinds of statements:
+
+- **Verified:** reproduced in a real VZ guest or a real host process, with preserved raw logs and hashes.
+- **Design:** specified in the frozen architecture, not implemented.
+- **Proposal:** a patch or experiment validated in a disposable copy but not promoted.
+- **Open:** requires human evaluation, hardware access, or a new gate.
+
+| Phase | Commit or artifact | Scope | Outcome |
+|---|---|---|---|
+| Research waves 1 to 3 | `28932f3` (frozen) | Plan 9, Inferno, Hurd, Nix, Capsicum, seL4, storage, UI, languages, hardware, cost | Architecture and phase plan |
+| Phase 0 | `5c4c118` | Baseline, workflow, confinement, HFS+, builds, language, UI, graphics | GO for host-first core; NO-GO for guest UI/storage/isolation |
+| Phase 1 | `e00c4fd` | Seven record families, CAS/refs, steward, event log, gate, CLI | 87 core tests, offline workflow, guest execution |
+| Phase 1.5 | `7563095` | Serial integration/gate, guest usability, deterministic image, hardening, core guest port, Rust feasibility | Candidates verified; integration recommendations |
+
+All experiments used disposable copies or isolated worktrees. The canonical `darwin-micro` checkout stayed clean at `a0ad856`. No sudo, firmware change, physical disk write, or live host state modification occurred.
+
+# Darwin/µ baseline
+
+![Darwin/µ baseline configuration and measured boundaries.](figures/baseline-stack.png){#fig-baseline width=100%}
+
+## Boot path
+
+The host `vzprobe` harness configures a generic VZ platform, EFI boot loader, serial console, and optional devices. The EFI loader, `probes/xnu-early/loader.c`, builds a device tree and loads a Mach-O XNU kernel (`DEVELOPMENT_ARM64_VZGENERIC`). XNU mounts an HFS+ volume from a RAM disk as `XNURoot`, then loads `/sbin/launchd`, which is the small userspace `init.c` staged into the root, not Apple launchd. There is no bootstrap registry, XPC, or system daemon fleet.
+
+![Serial console capture of the baseline boot and probe sequence, rendered from raw Phase 0 serial logs.](figures/terminal-boot.png){#fig-boot width=100%}
+
+The baseline facts are concrete:
+
+| Measurement | Verified value |
+|---|---|
+| Kernel | Darwin 27.3.0, `VZGENERIC` arm64, 11,510,928 B, SHA-256 `fb26a5da…4288b8` |
+| Image | 64,000,000 B, SHA-256 `a5c60616…0fe62d5` |
+| Root | 16 MiB HFS+ RAM disk, 368 files; 32 MiB root also boots |
+| Boot to prompt | 5 runs, 2.3590 to 2.3694 s; p50 2.3679 s; p95 2.3694 s |
+| Idle host RSS | 11,888 KiB median (11.61 MiB) |
+| Baseline suite | 11 of 11 probes/tests pass |
+| Image stability | Image SHA unchanged across boots; EFI vars mutate every boot |
+| CPU | Single CPU, polled serial path |
+
+The 16 MiB root has about 4.2 MiB free. A 32 MiB root boots at 2.3592 s and leaves about 20.8 MB free, which is the practical minimum once a 4 MiB artifact is present. The loader reads root images up to its 32 MiB cap.
+
+## What is present and what is absent
+
+| Present | Absent or disabled |
+|---|---|
+| Mach IPC, BSD layer, HFS+ static support | Kext loading (`VM_MAPPED_KEXTS=0`, no `CONFIG_KXLD`) |
+| Polled virtio-console serial | Network stack (`INET` off, `AF_UNIX` only) |
+| libSystem profiles: 292 runtime exports, 719 console exports | virtio-blk, virtio-fs, 9P, NFS, PCI, APFS |
+| zsh, tmux, vim, less, coreutils subset, PTY/select/kevent/socket/rights probes | GPU/Metal, framebuffer, CoreFoundation, WindowServer |
+| Single-user root shell | Authentication, login accounts, multi-user isolation |
+
+The narrow libSystem is the central compatibility fact. A freestanding C binary that only calls `write` links at about 33 KB against both profiles. Ordinary C stdio links only against the console profile. Rust `std` hello is 343 KB and needs 24 to 26 libSystem symbols that are missing from the console profile depending on toolchain. Swift, Go, Zig, Python, Node, and Wasm runtimes are absent. There is no compiler in the guest.
+
+## HFS+ and storage behavior
+
+Phase 0 measured HFS+ on the RAM root as a fixture, not as persistent storage:
+
+- File and directory `fsync`, temp write to `fsync` to atomic rename to directory `fsync`, hard links, symlinks, and 255-byte names all return success.
+- A 256-byte name fails `ENAMETOOLONG`.
+- `A` and `a` resolve to the same inode because HFS+ is case-insensitive.
+- 4 MiB writes work; 16 MiB root leaves 25 blocks free, 32 MiB leaves 4,057 blocks.
+- 100 write/fsync iterations succeed with p50/p95 of 5 to 7 microseconds, which reflects RAM speed.
+- After `reboot` or VM stop, all files disappear and free space resets.
+
+This established a firm ceiling: RAM-disk rename and fsync success does not prove persistent crash durability. A block-backed, journaled HFS+ volume with crash injection is required before any durable store claim.
+
+# Darwin/9 architecture
+
+## Design position
+
+The research rejected a conventional Unix hierarchy as the primary organizing model. It also rejected replacing every familiar mechanism at once. The frozen principle is:
+
+> Storage is an implementation detail; namespaces are the operating system interface.
+
+The practical version is narrower than the slogan. Phase 1 uses ordinary host files for CAS blobs and an append-only log, with namespace visibility derived from records. The innovation is not a new filesystem. It is the combination of:
+
+- object identity independent of paths through content hashes;
+- immutable artifacts and explicit refs instead of mutable path trees;
+- seven durable record families instead of a growing set of kernel primitives;
+- a deterministic authorization gate that turns authority into an append-only receipt;
+- process and machine boundaries that remain the enforcement floor.
+
+![Darwin/9 architecture at the end of Phase 1.5. Solid green boxes are implemented; blue/dashed boxes are future work.](figures/darwin9-layers.png){#fig-layers width=100%}
+
+## Seven consolidated record families
+
+Wave 2 originally proposed ten primitive groups and more than twenty record types. Phase 0 minimalism consolidated them to seven families plus the single-writer enforcer. Phase 1 implemented those seven.
+
+| Family | Minimal content | Invariants |
+|---|---|---|
+| **Actor** | id, kind (principal, agent, service), display, sponsor, status, epoch | Agents are sponsored, never sovereign; ids are durable |
+| **Artifact/Ref** | CAS blob and manifest hashes, size, creator, space; refs name to artifact | Object identity is content hash; ref changes are events with generation |
+| **Space** | id, name, owner, status, epoch, explicit members | Membership is explicit; records and artifacts are scoped |
+| **Obligation** | id, space, objective or commitment, prose, owner, creditor, state, evidence | State transitions append events; evidence is a reference |
+| **Authorization** | grant, consent or approval, revocation; issuer, subject, rights, resource, generation, purpose, logical expiry, max uses | Default deny; one-use approval binds action digest; self-approval denied |
+| **Record** | id, space, kind, CAS content, author, mandatory provenance, supersede/retract | Immutable; lists enforce membership before returning records |
+| **Event/Execution log** | seq, prev hash, type, actor, idempotency key, payload, hash; receipts with fence, lease, outcome | One chain; one writer; torn tail repair; committed corruption refusal |
+
+Plans, agent classes, continuations, conflicts, presence, indexes, delivery, policy languages, and inference registries were deliberately not added as primitives. A plan is an artifact. A continuation is derived from a cursor and receipts. Delivery is an effect subtype. This keeps the schema finite.
+
+## Experience and interface direction
+
+The interaction model was researched and specified but not implemented. The first usable interface is not a desktop clone and not a chat window. It is a host-native workspace face over a typed guest service, with spaces as units of activity, agents as visible occupants, a non-modal approval queue, and provenance that cites journal events. The host borrows AppKit or SwiftUI, CoreText, IME, clipboard, HiDPI, and accessibility; the guest supplies the semantic scene.
+
+![Design mockup of the proposed workspace face. No Phase 2 GUI was implemented.](figures/workspace-mockup.png){#fig-workspace width=100%}
+
+The model has testable requirements: one semantic tree for render, accessibility, and agent API; one affordance catalog for human and agent actions; no focus stealing; approval cards that show exact action, digest, target generation, reversibility, expiry, and blast radius; timeout equals no; immediate stop and explicit takeover; scoped undo; and inference-free operation. Phase 0 U1 could not test accessibility because no host face exists. The human usability gate remains open.
+
+## Rejected directions
+
+| Rejected | Rationale |
+|---|---|
+| D9FS now | HFS+ plus userspace CAS is sufficient; a kernel filesystem is 30k to 60k LOC and needs fsck, recovery, and upgrade maintenance |
+| Guest ZFS or OpenZFS | 586k C/H lines, Linux/FreeBSD OS layers; macOS O3X is a kext or FSKit proof of concept without snapshots or zvols |
+| Guest compositor or desktop port | Borrowing host text, IME, and accessibility is cheaper and more accessible; VZ graphics has no linear framebuffer |
+| Same-VM chroot isolation | Phase 0 SEC1 read outside secrets through path traversal, symlinks, pre-opened dirfds, `fchdir`, and passed file descriptors |
+| Multi-principal habitat now | Requires host auth, VM-per-trust-domain, signed ledger, recovery, and privacy work estimated at 20 to 36 engineer-months |
+| Rust std as v1 foundation | Missing unwinder, dispatch, pthread init/attr, dyld, TLV, and C runtime symbols; feasibility remains open |
+| Apple Silicon bare metal | Custom XNU is tied to macOS, iBoot, Preboot, SSV, SEP, and Apple platform kexts |
+| New policy language | Inline versioned deterministic checks cover Phase 1; a language adds parser, versioning, and audit burden |
+
+# Phase 0: falsification and amendments
+
+Phase 0 ran seven parallel experiment tracks and one remaining-fixtures track. The point was to kill assumptions before expensive implementation.
+
+| Experiment | Result | Evidence |
+|---|---|---|
+| E00 baseline | PASS: 5 boots 2.359 to 2.369 s, RSS 11.61 MiB, 11/11 probes | Hashes and raw serial logs |
+| HF1 offline human workflow | Qualified pass: 10 checklist items only by packing commands into 15 and 6 serial chunks | Raw serial; no compiler, no checksum tools, tmux terminfo failure |
+| A7 inference off | PASS as fixture: no network or model tools or environment | HF1 logs |
+| SEC1 confinement | FALSIFIED: all chroot, path, dirfd, symlink, and SCM_RIGHTS escapes read the outside secret | SEC1 probe logs |
+| S1 HFS+ and 32 MiB root | Fixture pass; 32 MiB boots; HFS case-insensitive; fsync 5 to 7 µs; data gone after reboot | HFS probe logs |
+| B1 reproducible builds | FAIL byte identity: HFS differs by 853 metadata bytes, ESP by 975; kernel and contents match | Build logs and hashes |
+| L1 languages | C guest pass; C++ missing 12 libc++ symbols; Swift missing 6 or 22; Rust 26 missing; Go, Zig, Wasm blocked | Host probes and guest C run |
+| U1 serial and TUI | Latency p95 17.03 ms, but host input capped at 16 writes or about 1 KiB per VM lifetime, then silent drop | Boundary logs |
+| U2 VZ graphics | Config validation passes, but all 37 GOP modes are `PixelBltOnly` with zero framebuffer base and size | GOP probe output |
+| S4 host backup | PASS: CP and APFS clone restore image and EFI vars; image hash unchanged | Backup logs |
+| A1 RAM versus durable | Partial: write/fsync/rename/fsync pass in boot; absent after stop or reboot; no CAS or block storage | Fixture logs |
+| A2 raw fds | Partial: passed fd stays readable after sender closes and exits; no revoke symbol | Rights probe |
+| A4, A5, A6 | Not runnable: snapshot/authority epoch, memory service, consent implementation absent | Inventory |
+
+The failed assumptions became architecture amendments:
+
+1. Serial is not a usable sustained control or terminal transport. A reliable transport and a separate framed control channel are prerequisites for any UI or agent control plane. Trusted control messages must not share an undifferentiated byte stream with terminal content.
+2. Clean image builds are not byte-reproducible. Deployment identity must be a content manifest, with wrapper hashes separate until a deterministic builder passes.
+3. VZ graphics does not provide a linear UEFI framebuffer. A guest-drawn face needs a real virtio-gpu path, not GOP.
+4. Same-VM paths and descriptors are cooperative visibility, not security. Adversarial separation remains one VM per trust domain.
+5. RAM-disk fsync and rename success is not persistent crash durability.
+
+# Phase 1: host-first core
+
+## What was built
+
+Phase 1 implemented Option A, the minimal usable core, in C11 under `phase1/`. The core owns records, CAS, log replay, steward coordination, gate logic, and CLI semantics. Only the port adapters perform OS calls.
+
+- **Portable boundary:** `src/core/` includes only `<stdint.h>`, `<stddef.h>`, and local headers. All file, lock, time, memory, and stdout operations go through `d9p_*` functions in `d9port.h`.
+- **Host POSIX port:** append with `fsync` and parent directory `fsync`, atomic temp write to `fsync` to rename to directory `fsync`, exclusive `flock`, read and truncate.
+- **CAS and refs:** SHA-256 blobs, dedupe, manifest artifacts, generation-bound refs, verify on read and on explicit verify.
+- **Single steward:** one writer holds an exclusive lock; projections are rebuilt from the log; lock contention fails cleanly.
+- **Event log:** framed canonical records with seq, previous hash, type, actor, idempotency key, payload, and hash. Ack only after fsync.
+- **Authorization gate:** default deny; actor status and sponsor; grant rights, resource, and generation; logical expiry; max uses; one-use approval bound to action digest, subject, resource, and generation; self-approval denied; revoke; deny by timeout.
+
+The gate consumes authority and appends a receipt in one event. A retry with the same idempotency key returns the same receipt and does not consume again. A same key with a different action conflicts. Denied calls append nothing.
+
+![Deterministic gate and crash-consistent write path.](figures/gate-flow.png){#fig-gate width=100%}
+
+## Verification and hardening
+
+The accepted Phase 1 test suite passed 87 checks. Phase 1.5 hardening added 131 checks, sanitizer runs, parser fuzzing, I/O fault injection, resource limits, and recovery tests. The coordinator reran the suites on the hardening candidate.
+
+| Check | Result |
+|---|---|
+| Core suite | 87 PASS, 0 FAIL |
+| Hardening suite | 131 PASS, 0 FAIL |
+| ASan and UBSan | Suite, hardening, fuzz pass; no leaks reported by macOS `leaks` |
+| Parser fuzzing | 20,000 cases, 0 failures; JSON, schema, log, and CLI paths |
+| I/O fault matrix | 26 scenarios across read, append, fsync, rename, truncate, lock; no torn or committed corruption accepted |
+| Recovery matrix | 642 cut points, 642 pass |
+| Offline workflow | 21 events, verify true, stable hash, idempotent retry, revoke, scope isolation |
+
+Hardening fixed demonstrated defects only: a short read treated as a shorter valid file; post-copy truncation of overlong fields; schema/replay caps not matching CLI caps for crafted events; CLI error aliasing; max-size CAS get truncation; and restoration of the documented `schema check --json TEXT` form.
+
+![Phase 1 deterministic offline workflow output, excerpted from the test transcript.](figures/terminal-cli.png){#fig-cli width=100%}
+
+## Darwin/µ guest execution
+
+Phase 1.5 added `phase1/src/port/darwin-mu/d9darwinmu.c`, a real implementation of the unchanged `d9port` interface using guest exports only. The core and host POSIX port were unchanged.
+
+- **Symbols:** 30 of 30 external symbols resolved, zero missing, no stubs.
+- **Binary:** 117,472 B arm64 guest `d9` (host 123,584 B).
+- **Boot image:** disposable 32 MiB RAM HFS+ root, boot about 2.35 s.
+- **Workflow:** 13 events, final verify true; init, actors and spaces, CAS dedupe and verify, records, obligations, grants, approvals, gate allow and deny, lock exclusion, copied-store restart, torn-tail repair, and corruption refusal all matched host semantics.
+- **Latency:** fresh `d9 status` and `d9 verify` average 2.31 ms; child peak RSS about 2.22 MB; full workflow including a 2 s lock hold takes 2.19 s.
+
+The runtime differences matter. The guest clock is boot-relative with no wall-clock epoch. `fsync`, `rename`, and directory `fsync` succeed on the RAM HFS+ volume only. Permission bits are stored but bypassed by uid 0. HFS+ case-insensitivity is avoided by lowercase hexadecimal object names. Reboot loses the store, which is expected for RAM storage.
+
+# Phase 1.5 foundation consolidation
+
+## Serial RX and FIFO repair
+
+Phase 0 found that guest serial input stopped after about 16 writes. The root cause is in XNU `pexpert/arm/pe_serial.c`: the loader pre-posts 16 RX descriptors with correct guest physical DMA addresses, but `vz_rx_poll()` reposts them with kernel virtual addresses. The device tree already provides `rx-buf-pa`, which the driver ignored. A second bug drops trailing bytes when a burst overflows the 256-byte RX FIFO during one poll.
+
+Two minimal patches fix both. The integrated candidate kernel SHA-256 is `111d155e…45943a`; the candidate 32 MiB image is `c8a19401…38a0c6`.
+
+| Test | Result |
+|---|---|
+| Baseline boundary reproduction | 16 writes accepted, 4 dropped |
+| Sustained gate | 12,000 writes, 1,204,800 bytes, 1,919.915 s (>30 min) |
+| Byte integrity | Guest stream and re-read file SHA-256 matched host `ba617723…4933cc3` |
+| Errors or drops | Zero |
+| Burst mix | 24 writes of 300 B across the FIFO boundary, 11,976 writes of 100 B |
+| Candidate probes | Console, signal mask, PTY, sockets, rights, IPC, kevent, select, UIO all pass |
+
+Residual limits remain. A single 4,096-byte host write did not complete within 15 s; 100 B and 300 B writes pass. The serial path is polled, not interrupt-driven. `vz_serial_setup()` still initializes `vz_rx_seen` from the used ring, which could skip descriptors consumed before setup. The kernel banner still shows the prior build timestamp because `version.c` was retained.
+
+## Guest usability and tmux
+
+The minimal guest fix adds `tmux-256color`, `screen`, and `screen-256color` terminfo entries and symlinks the missing Homebrew ncurses Cellar terminfo path to `/usr/share/terminfo`. It adds `sha256sum`, `base64`, `cmp`, `cksum`, and `od`/`hexdump`, all linking only the guest libSystem. `diff` is deferred.
+
+- 16 MiB fixed root: 998 free blocks, 4,087,808 B; 66 blocks and 270,336 B footprint delta across 17 entries.
+- 32 MiB fixed root: 5,030 free blocks, 20,602,880 B; boots.
+- 23 of 23 tool, terminfo, and offline workflow checks pass.
+- Tool outputs match host for hashes, checksums, base64, and hex dumps. Empty-input base64 differs by one trailing newline.
+
+The foreground tmux stall is not terminfo, PTY, job control, serial input, or terminal capability. Homebrew tmux 3.8a and a forced-select build use libevent `select` and stop at `client loop enter` without dispatching the server reply. tmux's Darwin `osdep-darwin.c` sets `EVENT_NOKQUEUE=1` and `EVENT_NOPOLL=1` before `event_init()`, overwriting external environment values. Removing those two lines enables kqueue; the same source completes foreground `new-session` in 0.03 to 0.05 s. A tested patched next-3.9 binary (`09e5b459…`, 1,323,896 B) works for foreground, detached, pane, and PTY workflows with the same dylib closure. It is not yet staged.
+
+## Deterministic image builder
+
+The deterministic builder combines HFS metadata post-processing, COFF timestamp and checksum normalization, `lld-link /timestamp:0` or `/Brepro`, and a pure Python GPT and FAT16 builder. Three clean builds, including one with all 407 source mtimes changed, produced identical outputs.
+
+| Artifact | SHA-256 prefix |
+|---|---|
+| `root.hfs` | `51e215d6…35a03` |
+| `esp.img` | `a3d1934c…d783` |
+| `BOOTAA64.EFI` | `73a42b97…619f` |
+| `loader.o` | `3b6b675c…4cfbe` |
+| Kernel | `fb26a5da…4288b8` |
+
+Full hashes and manifests are preserved in `phase15/evidence/repro/SHA256SUMS` and `results.json`.
+
+Content manifest v1 matches across builds: tree `ecb62484…`, HFS `120bbfb4…`, ESP `b64e9b62…`, normalized kernel `0b4f112b…`, normalized loader `6af83e9b…`. GPT and FAT validation passes 85 of 85 checks; primary and backup GPT agree; `check-esp` passes; `fsck_msdos -n` is clean; read-only mounts match inputs. VZ booted 17 times; all 11 baseline checks pass; five timed boots average 2.3700 s and p50 2.3719 s.
+
+Known caveats: `hdiutil` ignores `SOURCE_DATE_EPOCH` and drops the sticky bit on `/tmp` and `/var/tmp` (1755 to 0755); the HFS path depends on tested hdiutil behavior on this host; the kernel remains a prebuilt fixture with only normalized content equality claimed.
+
+## Rust feasibility
+
+A separate scratch investigation built a shim for all 26 missing console symbols and a minimal Rust std service using d9port. The service is 376,640 B, imports 61 symbols, and has zero missing symbols against the 719-export console profile; it runs on the host.
+
+The shim divides into real behavior and incomplete pieces. Real and host-tested: pthread mutex init and attributes against guest lock primitives, thread id, `strerror_r`, `writev`, dyld image slide, and TLV LIFO registry. Partial: `posix_memalign` up to 16-byte alignment, name no-op, and atomic busy-wait dispatch semaphores. Diagnostic fail-closed stubs cover ten `__Unwind_*` symbols and `dyld_stub_binder` and were not called in tests. Problems remain: libc `exit()` does not invoke the automatic TLV exit hook, so manual `_tlv_exit` is needed; over-16 alignment aborts; an `aarch64-unknown-none` target is not installed and offline build-std fails. No guest Rust execution is claimed.
+
+# Security and authority model
+
+The security model is deliberately scoped. Within a single VM, the owner, agents, records, and gates form a cooperative policy and audit layer. They are not an adversarial boundary.
+
+Phase 0 SEC1 demonstrated that a root process inside the VM can escape a chroot directory through `..` traversal, absolute and relative symlinks, pre-opened directory descriptors with `openat`, `fchdir`, and `SCM_RIGHTS`. Passed file descriptors survive sender close and exit, and no `revoke` symbol exists. `task_for_pid` and `ptrace` are not exported and were not tested.
+
+The enforcement floor is therefore one VZ VM per trust domain. Within that domain:
+
+- Every mutation passes the deterministic gate and is recorded as an event.
+- Denial changes no authoritative state.
+- Approval binds to the exact action digest, subject, resource, and generation.
+- Self-approval is refused; approval timeout means no.
+- Raw file descriptors cannot be revoked; revocable delegation would require broker-owned handles with checks on every operation, and even that remains cooperative without kernel enforcement.
+- No multi-user authentication exists. Host and guest permissions are cooperative; uid 0 bypasses stored modes.
+
+The Phase 0 amendments also require separating trusted control traffic from untrusted terminal content. The baseline serial stream mixes both. Before a UI or agent control plane uses a channel, surface RPC, approvals, authority, and receipts must travel on a framed typed control channel, separate from terminal bytes. Control messages must not be encoded as terminal escape sequences or recovered by scraping output.
+
+# Performance and resource profile
+
+| Metric | Value | Context |
+|---|---|---|
+| Boot to prompt | 2.370 s mean; p50 2.372 s | Deterministic image, 5 timed boots |
+| Idle host RSS | 11,888 KiB | `vzprobe` at baseline prompt |
+| Baseline image | 64 MB | Kernel 11.5 MB, 16 or 32 MiB root |
+| Host core binary | 123,584 B | C11 core and POSIX port |
+| Guest core binary | 117,472 B | Darwin/µ port, 30/30 symbols |
+| Guest core latency | ~2.31 ms | Fresh `d9 status` and `verify` |
+| Guest child RSS | ~2.22 MB | `wait4` ru_maxrss |
+| Guest workflow | 2.19 s including 2 s lock hold | Full 13-event workflow |
+| HFS+ fsync on RAM root | 5 to 7 µs p50/p95 | RAM speed, not durable |
+| Serial per-action latency | 17.0 ms p50, 17.03 ms p95 | Polled serial, short commands |
+| Serial output | 0.30 to 0.69 MB/s raw | Baseline |
+| Sustained serial input | 12,000 writes; 1,204,800 bytes; 1,919.9 s | Candidate fixed kernel, zero drops |
+| Guest footprint delta | 66 blocks, 270,336 B | Terminfo and five tools, 16 MiB root |
+| Deterministic image build | ~4 s per build | HFS, ESP, loader, kernel fixture |
+| Core test suites | 87 + 131 PASS; 20,000 fuzz | Host, sanitizers enabled |
+| Recovery/fault matrix | 642 cut points; 26 fault scenarios | Simulated host I/O failures |
+
+These numbers describe a prototype on a fast Mac with a RAM root. They do not predict block storage throughput, multi-vCPU scaling, or a graphical workspace.
+
+# Remaining blockers and risks
+
+| Blocker or risk | Evidence | Consequence | Next gate |
+|---|---|---|---|
+| Serial not yet a sustained UI/control transport | 16-write cap fixed but 4 KiB single write unresolved; no separate control channel | Cannot run human workspace or agent control over serial | Add >4 KiB test or bounded contract; build framed control stream or vsock |
+| Foreground tmux not staged | kqueue patch and tested binary exist; candidate still has select build | Poor terminal UX | Stage tested binary or rebuild 3.8a with patch; re-measure footprint |
+| Guest RAM storage only | Reboot loses store; fsync succeeds but is not durable | No persistence claim | virtio-blk plus journaled HFS+ and crash tests |
+| Host crash consistency is simulated | Fault injection and truncation only | No hardware power-loss proof | Fault injection on block device; power-cut harness |
+| Cooperative security | SEC1 escapes, raw fd transfer, uid 0 | No adversarial isolation in one VM | Keep VM-per-trust-domain; kernel enforcement only as separate project |
+| No asynchronous external-effect executor | Receipt schema has authorized/ambiguous; CLI emits committed only | Cannot claim crash-safe external effects | Add begin/finish or effect journal before real external actions |
+| Human usability gate open | No host face, no human evaluation | Interaction design remains unvalidated | Phase 2 host face and real user tasks |
+| Core fixed limits and no GC | 8 MiB log, 2048 events, 256 KiB blob, no CAS GC, no migration tool | Prototype scale only | Measure real workflow; add migration/retention only if needed |
+| Rust feasibility incomplete | TLV exit hook, over-alignment, missing target | Rust stays optional | Real shim/no_std pilot, not fake stubs |
+| Deterministic wrapper caveats | hdiutil dependency, sticky-bit loss, prebuilt kernel | Wrapper reproducibility is host-specific | Content manifest identity now; wrapper deterministic gate later |
+
+# Recommendations and roadmap
+
+1. **Accept content manifests as identity.** Use the canonical content manifest for deployment identity. Treat deterministic image hashes as a separate optional wrapper identity until the hdiutil, sticky-bit, and kernel rebuild issues are closed.
+2. **Promote the serial patches with a bounded contract.** Apply the RX PA-repost and FIFO no-drop patches, add the `vz_rx_seen` setup fix and a >4 KiB single-write test, and keep serial as installer or scripted transport. Do not build the workspace face on raw serial.
+3. **Decide tmux explicitly.** Stage the tested kqueue binary or rebuild 3.8a from source with the two-line patch. Re-measure 16 MiB and 32 MiB footprint after the 137,624 B increase.
+4. **Merge hardening.** Accept the `39274b8` fixes into Phase 1 core, rerun native and sanitizer suites, and keep the documented fsync-after-write caveat.
+5. **Keep the guest port optional.** The Darwin/µ port proves portability and symbol closure. Keep host POSIX as default and preserve the RAM-only and boot-relative clock ceilings.
+6. **Phase 2 begins with transport and host face, not GPU.** Build a separated framed control channel and a minimal host-native face with accessibility tests. Host face over a fixed transport is the shortest path to real human evaluation.
+7. **Phase 3 requires block storage.** virtio-blk plus journaled HFS+ with crash injection must pass before the core makes any persistence claim. D9FS remains behind the existing measured-failure trigger.
+8. **Lando2 stays the long-term native target.** VZ remains the development environment. Native x86-64 XNU work should proceed only in the staged USB-only, no-internal-disk manner, with recovery access.
+9. **Rust remains a bounded track.** Finish a real shim or `no_std` pilot before any guest service uses Rust. No fake runtime stubs.
+10. **Keep the human gate open.** No specification substitutes for a person completing a real task with inference disabled and explaining what the system recorded.
+
+# Appendix A: Reproducible commands
+
+Build and test the host core:
+
+```sh
+cd phase1
+make clean
+make test
+```
+
+Run the hardening suite and sanitizers in the hardening worktree:
+
+```sh
+cd phase1
+make test
+make sanitize
+```
+
+Boot a disposable Darwin/µ image copy. Set `DARWIN_MU` to a `darwin-micro` checkout and `SCRATCH` to a disposable directory:
+
+```sh
+cd "$SCRATCH"
+cp "$DARWIN_MU/build/darwin-mu-vz.img" boot.img
+cp "$DARWIN_MU/host/vzprobe/vars.bin" vars.bin
+python3 "$DARWIN_MU/experiments/apple-container-runtime/darwin-mu/bin/darwin-mu" \
+  --image "$PWD/boot.img" --vars "$PWD/vars.bin" /usr/libexec/console-probe
+```
+
+Render this report:
+
+```sh
+cd report
+SOURCE_DATE_EPOCH=1797408000 quarto render report.qmd --to typst
+```
+
+# Appendix B: Evidence map
+
+Paths are workspace-relative. The implementation, raw evidence, and internal research archive are not part of this public report package.
+
+| Topic | Path |
+|---|---|
+| Frozen architecture | `darwin9-research/wave3/` |
+| Phase 0 report and evidence | `darwin9-research/wave3/phase0/` |
+| Phase 1 core and tests | `darwin9-phase1/phase1/` |
+| Phase 1.5 consolidated report | `darwin9-phase15/phase15/REPORT.md` |
+| Phase 1.5 evidence | `darwin9-phase15/phase15/evidence/` |
+| Hardening candidate | `darwin9-phase1-hardening/phase1/` |
+| Guest port candidate | `darwin9-phase1-guest/phase1/src/port/darwin-mu/` |
+| Serial candidate tree | `phase15-serial/darwin-mu/` |
+| Guest usability candidate tree | `phase15-guest/darwin-mu/` |
+| Deterministic builder evidence | `phase15-repro/` |
+| Rust feasibility | `scratch/phase15/rust/` |
+
+# Appendix C: Terms
+
+**CAS:** content-addressed storage keyed by SHA-256 of object bytes.
+
+**Manifest:** canonical list of entries and hashes that names a tree or artifact.
+
+**d9port:** the narrow C interface between the portable core and an OS adapter.
+
+**Gate:** deterministic authorization check that consumes bounded authority and writes a receipt.
+
+**Generation:** a version/hash or sequence that binds a grant or ref to a specific resource state.
+
+**Cooperative:** enforcement follows explicit grants in software but does not resist a hostile process in the same VM.
+
+**Tombstone:** an immutable record that marks retirement or retraction while preserving audit history.

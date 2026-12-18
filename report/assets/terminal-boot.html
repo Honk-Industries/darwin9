@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0c0d10;font-family:'SF Mono',Menlo,monospace;}
+.win{width:1400px;height:900px;box-sizing:border-box;background:#0c0d10;color:#e8e8ed;padding:0;overflow:hidden}
+.bar{height:38px;background:#1c1d22;border-bottom:1px solid #2c2d33;display:flex;align-items:center;padding:0 18px;gap:9px}
+.dot{width:12px;height:12px;border-radius:50%}
+.r{background:#ff5f57}.y{background:#febc2e}.g{background:#28c840}
+.title{margin-left:14px;color:#9a9aa2;font-size:15px}
+pre{margin:0;padding:22px 26px;font-size:18px;line-height:1.52;white-space:pre-wrap;}
+.prompt{color:#7ee787;font-weight:600}.dim{color:#8b949e}.ok{color:#7ee787}.cmd{color:#e8e8ed}
+.accent{color:#79c0ff}
+</style></head><body><div class="win">
+<div class="bar"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="title">darwin-mu — VZ serial console — Phase 0 baseline</span></div>
+<pre><span class="dim">LOADER: entering XNU kernel</span>
+XNU-EARLY-BOUNDARY-OK
+Darwin Kernel Version 27.3.0: Tue Dec 15 19:38:06 EST 2026; build:xnu-12377.101.15-24-g0c7ff3823-dirty/BUILD/obj/DEVELOPMENT_ARM64_VZGENERIC
+<span class="dim">…</span>
+VZCPU: registered CPU 0 (MPIDR 0x0)
+Added memory device md0/rmd0 (01000000/09000000) at FFFFFFF009000000 for 0000000001000000
+BSD root: md0, major 1, minor 0
+hfs: mounted XNURoot on device b(1, 0)
+load_init_program: /sbin/launchd exec succeeded
+init: PID 1 ready
+init: HFS RAM root is writable
+rc: startup complete
+init: startup PASS
+<span class="prompt">darwin#</span> <span class="cmd">/usr/libexec/console-probe</span>
+CONSOLE stderr PASS
+<span class="ok">CONSOLE probe PASS: fd0/1/2=console tty=foreground accounts fenv fork-exec-shell</span>
+<span class="prompt">darwin#</span> <span class="cmd">/usr/libexec/pty-probe</span>
+<span class="ok">PTY PASS</span>
+<span class="prompt">darwin#</span> <span class="cmd">/usr/libexec/rights-probe</span>
+RIGHTS sendmsg w=1 fd=5 errno=9
+RIGHTS recvmsg r=1 data=X rfd=6 errno=9
+<span class="ok">RIGHTS PASSRC=0</span>
+<span class="prompt">darwin#</span> <span class="dim">▮</span></pre>
+</div></body></html>
